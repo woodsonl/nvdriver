@@ -752,6 +752,9 @@ impl Ga10xMem {
     #[inline]
     fn pte_flags(&self, sys: bool, kind: u8, read_only: bool, volatile: bool) -> u64 {
         if self.v3 {
+            if !sys && u64::from(kind) == mmu_v3::PTE_KIND_SMSKED_MESSAGE {
+                return mmu_v3::make_sked_reflected_pte();
+            }
             mmu_v3::make_rm_pte(0, sys, kind, false, read_only)
                 | if volatile { 0x1 << 3 } else { 0 }
         } else {
@@ -1470,7 +1473,13 @@ impl Ga10xMem {
             let small_pt = self
                 .prepare_small_pt_with_pd0(pd0, cur_va, pt_idx, chunk)
                 .map_err(|e| (e, done))?;
-            self.write_vram_ptes(small_pt, pt_idx, cur_pa, 0x1000, flags, chunk)
+            let (pa_arg, step_arg) =
+                if self.v3 && u64::from(kind) == mmu_v3::PTE_KIND_SMSKED_MESSAGE {
+                    (0, 0)
+                } else {
+                    (cur_pa, 0x1000)
+                };
+            self.write_vram_ptes(small_pt, pt_idx, pa_arg, step_arg, flags, chunk)
                 .map_err(|e| (e, done))?;
             done += chunk;
         }
@@ -1732,6 +1741,7 @@ impl Ga10xMem {
         pages_n: u64,
         restore_sparse: bool,
     ) -> Result<(), i32> {
+        let sparse_pde = self.sparse_pde();
         let sparse_pte = self.sparse_pte();
         let fill_val = if restore_sparse { sparse_pte } else { 0 };
         let mut done = 0u64;
@@ -1756,7 +1766,7 @@ impl Ga10xMem {
                 let high = self.rd64(pd0 + slot_off + 8);
                 if (low & 1) != 0 {
                     if pt_idx == 0 && chunk == 512 {
-                        self.wr64(pd0 + slot_off, fill_val);
+                        self.wr64(pd0 + slot_off, if restore_sparse { sparse_pde } else { 0 });
                     } else {
                         let small_pt = self.demote_2m_to_4k(pd0, slot_off)?;
                         self.fill_ptes(small_pt, pt_idx, chunk, fill_val);
