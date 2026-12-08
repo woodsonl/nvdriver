@@ -86,6 +86,8 @@ int nv_rs_pci_bar1_wc_write_vram_ptes(struct nv_rs_pci *pci, u64 rel_off, u64 ph
                                       u64 step_bytes, u64 flags, u32 count);
 int nv_rs_pci_bar1_wc_write_sysmem_ptes(struct nv_rs_pci *pci, u64 rel_off, const u64 *dmas,
                                         u64 flags, u32 count);
+int nv_rs_pci_bar1_wc_write_sysmem_ptes_v3(struct nv_rs_pci *pci, u64 rel_off, const u64 *dmas,
+                                           u64 flags, u32 count);
 int nv_rs_pci_read32(struct nv_rs_pci *pci, u64 offset, u32 *value);
 int nv_rs_pci_write32(struct nv_rs_pci *pci, u64 offset, u32 value);
 /* BAR0 32-bit write serialized under p->access against suspend DMA revocation. */
@@ -112,6 +114,8 @@ int nv_rs_pci_bar0_write_vram_ptes(struct nv_rs_pci *pci, u64 offset, u64 phys_s
                                    u64 step_bytes, u64 flags, u32 count);
 int nv_rs_pci_bar0_write_sysmem_ptes(struct nv_rs_pci *pci, u64 offset, const u64 *dmas,
                                      u64 flags, u32 count);
+int nv_rs_pci_bar0_write_sysmem_ptes_v3(struct nv_rs_pci *pci, u64 offset, const u64 *dmas,
+                                        u64 flags, u32 count);
 /* Hardirq callers hold a PCI lease; close/synchronize IRQs before remove.
  * No sleeping or register-RMW serialization is provided by these primitives. */
 int nv_rs_pci_read32_irq(struct nv_rs_pci *pci, u64 offset, u32 *value);

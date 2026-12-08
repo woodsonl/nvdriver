@@ -591,6 +591,14 @@ int nv_rs_ga10x_bar0_write_sysmem_ptes(struct nv_rs_pci *pci, u64 offset, const 
     return nv_rs_pci_bar0_write_sysmem_ptes(pci, offset, dmas, flags, count);
 }
 
+int nv_rs_ga10x_bar0_write_sysmem_ptes_v3(struct nv_rs_pci *pci, u64 offset, const u64 *dmas,
+                                          u64 flags, u32 count);
+int nv_rs_ga10x_bar0_write_sysmem_ptes_v3(struct nv_rs_pci *pci, u64 offset, const u64 *dmas,
+                                          u64 flags, u32 count)
+{
+    return nv_rs_pci_bar0_write_sysmem_ptes_v3(pci, offset, dmas, flags, count);
+}
+
 bool nv_rs_os_capable_admin(void);
 bool nv_rs_os_capable_admin(void)
 {

@@ -1731,8 +1731,9 @@ int nv_rs_pci_bar1_wc_write_vram_ptes(struct nv_rs_pci *p, u64 rel_off, u64 phys
     }
     return 0;
 }
-int nv_rs_pci_bar1_wc_write_sysmem_ptes(struct nv_rs_pci *p, u64 rel_off, const u64 *dmas,
-                                        u64 flags, u32 count)
+static int nv_rs_pci_bar1_wc_write_sysmem_ptes_impl(struct nv_rs_pci *p, u64 rel_off,
+                                                  const u64 *dmas, u64 flags, u32 count,
+                                                  bool v3)
 {
     u32 i;
     if (!p || !dmas || (rel_off & 7)) return -EINVAL;
@@ -1742,12 +1743,23 @@ int nv_rs_pci_bar1_wc_write_sysmem_ptes(struct nv_rs_pci *p, u64 rel_off, const 
     {
         char __iomem *dst = (char __iomem *)p->bar1_wc + rel_off;
         for (i = 0; i < count; i++) {
-            u64 pte = (dmas[i] >> 4) | flags;
+            u64 addr = v3 ? (dmas[i] & 0x000ffffffffff000ULL) : (dmas[i] >> 4);
+            u64 pte = addr | flags;
             nv_rs_pci_write_pte64(pte, dst + 8 * i);
         }
         nv_rs_pci_context_wc_flush();
     }
     return 0;
+}
+int nv_rs_pci_bar1_wc_write_sysmem_ptes(struct nv_rs_pci *p, u64 rel_off, const u64 *dmas,
+                                        u64 flags, u32 count)
+{
+    return nv_rs_pci_bar1_wc_write_sysmem_ptes_impl(p, rel_off, dmas, flags, count, false);
+}
+int nv_rs_pci_bar1_wc_write_sysmem_ptes_v3(struct nv_rs_pci *p, u64 rel_off, const u64 *dmas,
+                                           u64 flags, u32 count)
+{
+    return nv_rs_pci_bar1_wc_write_sysmem_ptes_impl(p, rel_off, dmas, flags, count, true);
 }
 int nv_rs_pci_read32(struct nv_rs_pci *p, u64 offset, u32 *value)
 {
@@ -1927,8 +1939,9 @@ int nv_rs_pci_bar0_write_vram_ptes(struct nv_rs_pci *p, u64 offset, u64 phys_sta
     mutex_unlock(&p->access);
     return error;
 }
-int nv_rs_pci_bar0_write_sysmem_ptes(struct nv_rs_pci *p, u64 offset, const u64 *dmas,
-                                     u64 flags, u32 count)
+static int nv_rs_pci_bar0_write_sysmem_ptes_impl(struct nv_rs_pci *p, u64 offset,
+                                               const u64 *dmas, u64 flags, u32 count,
+                                               bool v3)
 {
     u32 i;
     int error = 0;
@@ -1941,13 +1954,24 @@ int nv_rs_pci_bar0_write_sysmem_ptes(struct nv_rs_pci *p, u64 offset, const u64 
     else {
         char __iomem *dst = (char __iomem *)p->bar0 + offset;
         for (i = 0; i < count; i++) {
-            u64 pte = (dmas[i] >> 4) | flags;
+            u64 addr = v3 ? (dmas[i] & 0x000ffffffffff000ULL) : (dmas[i] >> 4);
+            u64 pte = addr | flags;
             nv_rs_pci_write_pte64(pte, dst + 8 * i);
         }
         wmb();
     }
     mutex_unlock(&p->access);
     return error;
+}
+int nv_rs_pci_bar0_write_sysmem_ptes(struct nv_rs_pci *p, u64 offset, const u64 *dmas,
+                                     u64 flags, u32 count)
+{
+    return nv_rs_pci_bar0_write_sysmem_ptes_impl(p, offset, dmas, flags, count, false);
+}
+int nv_rs_pci_bar0_write_sysmem_ptes_v3(struct nv_rs_pci *p, u64 offset, const u64 *dmas,
+                                        u64 flags, u32 count)
+{
+    return nv_rs_pci_bar0_write_sysmem_ptes_impl(p, offset, dmas, flags, count, true);
 }
 /* Explicit readback for a caller-selected safe register, never unconditional
  * offset-zero reads after writes: register side effects are chip-specific. */
