@@ -1948,6 +1948,9 @@ mod tests {
         let flags2 = v2.pte_flags(false, 6, true, true);
         let entry2 = v2.leaf_pte(pa, flags2);
         assert_eq!(entry2, (pa >> 4) | flags2);
-        assert_eq!(v2.split_leaf_pte(entry2), (pa, 0x49));
+        // v2 split keeps the full flags word (kind bits included): demotion
+        // passes it verbatim to the batch writers, so dropping kind would
+        // corrupt the rewritten leaf entries.
+        assert_eq!(v2.split_leaf_pte(entry2), (pa, flags2));
     }
 }
