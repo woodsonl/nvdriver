@@ -677,6 +677,10 @@ impl Ga10xMem {
             | (u64::from(kind) << 56)
     }
 
+    /// Sparse directory entry for a whole-leaf restore/unmap slot. v3 is encoding
+    /// only here (there is no `PageTable` tree in this path): a PD0 directory slot
+    /// takes `PDE_PCF_SPARSE_ATS_NOT_ALLOWED << 3` (0x18), while PT entries take
+    /// `sparse_pte()` (0x8). v2 uses 0x8 in both slots (`SPARSE_PDE`/`SPARSE_PTE`).
     #[inline]
     fn sparse_pde(&self) -> u64 {
         if self.v3 {
@@ -704,14 +708,23 @@ impl Ga10xMem {
         }
     }
 
+    /// The single format switch for range-map PTE flags: v2 sets VOL (bit 3) and
+    /// READ_ONLY (bit 6) directly; v3 goes through `make_rm_pte`'s PCF (bit 0
+    /// uncached, bits 2-3 read-only without atomics), with `volatile` OR-ed in as
+    /// PCF bit 0. `make_rm_pte` forces sysmem uncached, so a cached (`volatile =
+    /// false`) sysmem request must clear that bit again or it would silently map
+    /// uncached; v2 encoded cacheability independently of the aperture.
+    ///
+    /// Video SMSKED_MESSAGE on v3 is the exact reflected encoding, which has no
+    /// read-only or cacheable form: read-only video SMSKED maps are rejected
+    /// before this is called (see `map4k_range_vram_flags_tracked` and the
+    /// `gsp_route` admission check), and the cache choice does not apply to
+    /// the reflected entry. Sysmem SMSKED_MESSAGE instead takes the ordinary
+    /// `make_rm_pte` form, where read-only is honored.
     #[inline]
     fn pte_flags(&self, sys: bool, kind: u8, read_only: bool, volatile: bool) -> u64 {
         if self.v3 {
-            if !sys && u64::from(kind) == mmu_v3::PTE_KIND_SMSKED_MESSAGE {
-                return mmu_v3::make_sked_reflected_pte();
-            }
-            mmu_v3::make_rm_pte(0, sys, kind, false, read_only)
-                | if volatile { 0x1 << 3 } else { 0 }
+            mmu_v3::make_rm_range_pte_flags(sys, kind, read_only, volatile)
         } else {
             1u64
                 | if sys { 2 << 1 } else { 0 }
@@ -1359,7 +1372,23 @@ impl Ga10xMem {
         read_only: bool,
         volatile: bool,
     ) -> Result<(), (i32, u64)> {
+        // The v3 SMSKED reflected PTE is read/write atomic uncached and has no
+        // read-only encoding. Reject read-only requests here, before any PTE is
+        // written, instead of silently upgrading them to read/write. v2 has a
+        // read-only bit and keeps accepting them.
+        if pages_n > 0
+            && self.v3
+            && read_only
+            && u64::from(kind) == mmu_v3::PTE_KIND_SMSKED_MESSAGE
+        {
+            return Err((EINVAL, 0));
+        }
         let flags = self.pte_flags(false, kind, read_only, volatile);
+        // Reflected SMSKED entries carry no address bits: keep them on the
+        // 4 KiB path below, which writes pa 0, instead of the 2 MiB/64 KiB
+        // fast paths, which would OR the physical address into the entry.
+        let sked_reflected =
+            self.v3 && u64::from(kind) == mmu_v3::PTE_KIND_SMSKED_MESSAGE;
         let sparse_pde = self.sparse_pde();
         let sparse_pte = self.sparse_pte();
         let mut done = 0u64;
@@ -1384,7 +1413,8 @@ impl Ga10xMem {
             let high = self.rd64(pd0 + slot_off + 8);
 
             // Fast path 1: 2 MiB huge page in PD0 low 8 bytes (0 PT allocs, 1 GPU TLB entry).
-            if pt_idx == 0
+            if !sked_reflected
+                && pt_idx == 0
                 && slot_rem == 512
                 && (cur_pa & 0x1f_ffff) == 0
                 && high == 0
@@ -1396,7 +1426,7 @@ impl Ga10xMem {
             }
 
             // Fast path 2: 64 KiB big pages in PD0 low Big-PT (32 entries/PD0, 16x fewer TLB entries).
-            if (pt_idx & 0xf) == 0 && slot_rem >= 16 && (cur_pa & 0xffff) == 0 {
+            if !sked_reflected && (pt_idx & 0xf) == 0 && slot_rem >= 16 && (cur_pa & 0xffff) == 0 {
                 let n_big = slot_rem >> 4;
                 let big_idx = pt_idx >> 4;
                 let big_pt = if (low & 1) != 0 {
@@ -1430,12 +1460,11 @@ impl Ga10xMem {
             let small_pt = self
                 .prepare_small_pt_with_pd0(pd0, cur_va, pt_idx, chunk)
                 .map_err(|e| (e, done))?;
-            let (pa_arg, step_arg) =
-                if self.v3 && u64::from(kind) == mmu_v3::PTE_KIND_SMSKED_MESSAGE {
-                    (0, 0)
-                } else {
-                    (cur_pa, 0x1000)
-                };
+            let (pa_arg, step_arg) = if sked_reflected {
+                (0, 0)
+            } else {
+                (cur_pa, 0x1000)
+            };
             self.write_vram_ptes(small_pt, pt_idx, pa_arg, step_arg, flags, chunk)
                 .map_err(|e| (e, done))?;
             done += chunk;
@@ -1824,4 +1853,64 @@ impl Ga10xMem {
 /// A heap buffer for one GSP-RM parameter block (kept off the stack).
 pub(crate) fn params(len: usize) -> Result<Bytes, i32> {
     Bytes::zeroed(len.max(16))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // `Ga10xMem` is documented valid all-zero, and the helpers below read only
+    // `v3`, so a zeroed instance is enough to pin the v2/v3 encodings.
+    fn mem(v3: bool) -> Ga10xMem {
+        let mut m: Ga10xMem = unsafe { core::mem::zeroed() };
+        m.v3 = v3;
+        m
+    }
+
+    #[test]
+    fn sparse_encodings_differ_by_slot_only_on_v3() {
+        let v3 = mem(true);
+        // Whole-leaf restore writes a directory entry (0x18); PT entries use 0x8.
+        assert_eq!(v3.sparse_pde(), 0x18);
+        assert_eq!(v3.sparse_pte(), 0x8);
+        let v2 = mem(false);
+        assert_eq!(v2.sparse_pde(), SPARSE_PDE);
+        assert_eq!(v2.sparse_pte(), SPARSE_PTE);
+    }
+
+    #[test]
+    fn pte_flags_v2_bits_are_unchanged() {
+        let v2 = mem(false);
+        assert_eq!(v2.pte_flags(false, 6, true, true), (6u64 << 56) | 0x49);
+        // v2 sysmem without volatile has no VOL bit: cached stays cached.
+        assert_eq!(v2.pte_flags(true, 0, false, false), 0x5);
+        assert_eq!(v2.pte_flags(true, 0, false, true), 0xd);
+    }
+
+    #[test]
+    fn v3_read_only_smsked_range_map_is_rejected_before_writes() {
+        let mut v3 = mem(true);
+        let kind = mmu_v3::PTE_KIND_SMSKED_MESSAGE as u8;
+        // The guard runs before any page-table walk, so this needs no hardware.
+        assert_eq!(
+            v3.map4k_range_vram_flags_tracked(0, 0, 0, 1, kind, true, false),
+            Err((EINVAL, 0))
+        );
+    }
+
+    #[test]
+    fn leaf_pte_and_split_roundtrip_in_both_formats() {
+        let pa = 0x1_2345_6000u64;
+        let v3 = mem(true);
+        let flags3 = v3.pte_flags(false, 0, false, false);
+        let entry3 = v3.leaf_pte(pa, flags3);
+        assert_eq!(entry3, 0x1_2345_6081);
+        assert_eq!(v3.split_leaf_pte(entry3), (pa, flags3));
+
+        let v2 = mem(false);
+        let flags2 = v2.pte_flags(false, 6, true, true);
+        let entry2 = v2.leaf_pte(pa, flags2);
+        assert_eq!(entry2, (pa >> 4) | flags2);
+        assert_eq!(v2.split_leaf_pte(entry2), (pa, 0x49));
+    }
 }
