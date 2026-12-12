@@ -237,6 +237,32 @@ pub const fn make_rm_pte(
         | (phys & PDE_ADDRESS)
 }
 
+/// Range-map flag bits (address 0) as the ga10x range path composes them from
+/// `make_rm_pte`. Extracted here so `cargo test` pins it, since the kernel
+/// crate's tests do not run under `cargo test --workspace`. `volatile` is PCF
+/// bit 0, and a cached sysmem request clears the uncached bit `make_rm_pte`
+/// forces for sysmem, so cacheability stays independent
+/// of the aperture, as the v2 range path encoded it. The SMSKED_MESSAGE video
+/// kind is the reflected encoding, which has no read-only form; callers that
+/// cannot honor read-only reject it before mapping.
+pub const fn make_rm_range_pte_flags(
+    sysmem: bool,
+    kind: u8,
+    read_only: bool,
+    volatile: bool,
+) -> u64 {
+    if !sysmem && kind as u64 == PTE_KIND_SMSKED_MESSAGE {
+        return make_sked_reflected_pte();
+    }
+    let flags =
+        make_rm_pte(0, sysmem, kind, false, read_only) | if volatile { 0x1 << 3 } else { 0 };
+    if sysmem && !volatile {
+        flags & !(0x1 << 3)
+    } else {
+        flags
+    }
+}
+
 /// The V3 form of a leaf PTE in the V2 format with a Turing or later kind (`mmu_v2::make_pte_4k_kind` and the like, whose
 /// Volta kinds are already mapped): the same memory, protection and caching. Access counters stay on, as `make_pte`
 /// writes them for UVM. An invalid entry has no V3 counterpart of its own here and becomes 0; so does one whose kind does
@@ -504,6 +530,24 @@ mod tests {
                 false
             )
         );
+    }
+
+    #[test]
+    fn range_pte_flags_encode_volatile_independently() {
+        // Cached sysmem clears the uncached bit `make_rm_pte` forces for sysmem.
+        assert_eq!(make_rm_range_pte_flags(true, 0, false, false), 0x85);
+        assert_eq!(make_rm_range_pte_flags(true, 0, false, true), 0x8d);
+        assert_eq!(make_rm_range_pte_flags(true, 0, true, false), 0xe5);
+        // VRAM volatile sets the same PCF bit 0 over cached video PCF.
+        assert_eq!(make_rm_range_pte_flags(false, 0, false, false), 0x81);
+        assert_eq!(make_rm_range_pte_flags(false, 0, false, true), 0x89);
+        // SMSKED video kind stays the exact reflected encoding.
+        assert_eq!(
+            make_rm_range_pte_flags(false, PTE_KIND_SMSKED_MESSAGE as u8, false, false),
+            make_sked_reflected_pte()
+        );
+        // The whole-leaf sparse directory entry the ga10x restore writes.
+        assert_eq!(PDE_PCF_SPARSE_ATS_NOT_ALLOWED << 3, 0x18);
     }
 
     #[test]

@@ -3976,6 +3976,17 @@ fn map_dma_ga10x(
             {
                 return Err((ST_INVALID_ARGUMENT, 0, true));
             }
+            // The v3 SMSKED reflected PTE has no read-only encoding, so a
+            // read-only SMSKED request cannot be honored on v3: refuse it here
+            // instead of silently mapping it read/write.
+            if pages_n > 0
+                && g.mem.v3
+                && read_only
+                && u64::from(kind)
+                    == nv_rs_core::uvm::mmu_v3::PTE_KIND_SMSKED_MESSAGE
+            {
+                return Err((ST_INVALID_ARGUMENT, 0, true));
+            }
             // A compute object's MMIO page owns no frames: one SMSKED_MESSAGE PTE whose address
             // the GPU ignores (`kgrobjSetComputeMmio` describes it at `chid * 4 KiB`).
             let visit_res = if empty_backing {
